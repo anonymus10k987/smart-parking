@@ -1,0 +1,5 @@
+# Preserve exact bytes for checksummed vision fixtures
+docs/contracts/sample_results/** text eol=lf
+
+# Preserve deterministic generated documentation
+docs/JAVA_CONCEPTS.md text eol=lf

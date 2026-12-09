@@ -11,12 +11,21 @@ Install the following on the host machine:
 
 | Tool | Required Version | Needed For |
 |---|---|---|
+| **Git** | — | Cloning the repository |
 | **JDK** | **21 (LTS)** | Compiling and running the Spring Boot backend (`-ea` assertions enabled) |
+| **Maven Wrapper** | **3.10.2** (Maven version) | Use the checked-in `backend/mvnw.cmd` to build Spring Boot 4.1.3 |
 | **PostgreSQL** | **17 or 18** | Optional for production/`postgres` profile; **not required** for `demo` profile or tests |
-| **Node.js / npm** | **22.12+ or 24** | Optional — only needed when editing/rebuilding `frontend/` (`build-all.ps1` or `npm run dev`) |
-| **Python / FFmpeg** | **Python 3.12 + FFmpeg** | Optional — only needed for local `inference/` tests; Google Colab executes GPU inference in the browser |
+| **Node.js / npm** | **22.12+ on 22.x or 24.x** | Optional for rebuilding, testing or serving `frontend/` locally |
+| **Python / FFmpeg** | **Python 3.12 + FFmpeg** | Optional for local vision tests or generating the synthetic replay bundle. Real GPU inference can run in Google Colab. |
 
-> **Windows Path Warning:** Keep the repository at `C:\dev\smart-parking`. Windows user profiles containing spaces and `&` (such as `C:\Users\Tab & Tech\`) can break `mvnw.cmd` or `npm` wrapper scripts. If `mvnw.cmd` still complains about `%USERPROFILE%`, run `$env:MAVEN_USER_HOME = "C:\dev\.m2"` before invoking Maven.
+Open PowerShell in the parent directory where you want the checkout. The commands below use the repository root as their starting point unless a different directory is specified.
+
+```powershell
+git clone https://github.com/anonymus10k987/smart-parking.git
+cd smart-parking
+```
+
+For the shortest setup, follow [the instructor quick start](../README.md#instructor-quick-start-windows-powershell).
 
 ---
 
@@ -24,7 +33,7 @@ Install the following on the host machine:
 
 ### Mode A: Zero-Install `demo` Profile (Recommended for Grading & Demo)
 
-The `demo` Spring profile (`application-demo.properties`) runs an in-memory **H2 database in PostgreSQL compatibility mode** (`jdbc:h2:mem:parking;MODE=PostgreSQL`), applies Flyway migrations `V1__schema.sql` through `V3__decision_events.sql`, seeds 3 lots (`Saddar`, `Blue Area`, `F-7 Markaz` with 4 sections × 10 slots each), seeds deterministic 60-day closed session history (`Random(42L)`), seeds demo flagged plate `BAD999`, and creates one demo account per role. No external database installation is required.
+The `demo` Spring profile (`application-demo.properties`) runs an in-memory **H2 database in PostgreSQL compatibility mode** (`jdbc:h2:mem:parking;MODE=PostgreSQL`), applies Flyway migrations `V1__schema.sql` through `V3__decision_events.sql`, seeds 3 lots (`Saddar`, `Blue Area`, `F-7 Markaz` with 4 sections × 10 slots each), seeds deterministic 60-day closed session history (`Random(42L)`), seeds demo flagged plate `BAD999`, and creates one demo account per role. It needs no external database or Supabase credentials. Runtime database changes are lost when the application stops.
 
 ### Mode B: PostgreSQL 17 / 18 (`postgres` Profile)
 
@@ -45,12 +54,13 @@ The `demo` Spring profile (`application-demo.properties`) runs an in-memory **H2
 
 ## 3. Running Inside IntelliJ IDEA
 
-1. Open **IntelliJ IDEA** → **File → Open** → select `C:\dev\smart-parking\backend\pom.xml` (open as Maven project).
+1. Open **IntelliJ IDEA** → **File → Open** → select `backend/pom.xml` inside your checkout to open it as a Maven project.
 2. Open **File → Project Structure → Project** and set **SDK** to **Java 21**.
 3. Open **Run → Edit Configurations...**, select `SmartParkingApplication`:
    - **VM options:** `-ea` *(mandatory so `assert` invariants fire live)*
    - **Active profiles** (or Program arguments `--spring.profiles.active=demo`): `demo`
-   - **Working directory:** `C:\dev\smart-parking\backend`
+   - **Working directory:** the checkout's `backend/` directory
+   - **Local-only demo:** add `--server.address=127.0.0.1` in **Program arguments**.
 4. Click **Run**. Confirm the console logs:
    ```text
    JVM assertions (-ea) are ENABLED
@@ -63,9 +73,12 @@ The `demo` Spring profile (`application-demo.properties`) runs an in-memory **H2
 
 ### Option 1: Unified Frontend + Backend Build (`build-all.ps1`)
 
-From `C:\dev\smart-parking\`:
+From the repository root, install the locked frontend dependencies, return to the root and run the build script.
 
 ```powershell
+cd frontend
+npm ci
+cd ..
 .\build-all.ps1
 ```
 
@@ -77,22 +90,23 @@ This script executes three steps:
 Launch the single unified JAR with `-ea`:
 
 ```powershell
-java -ea -jar backend\target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo
+java -ea -jar backend\target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo --server.address=127.0.0.1
 ```
 
 ### Option 2: Backend JAR Only (Pre-built Static Assets Already Embedded)
 
-From `C:\dev\smart-parking\backend\`:
+From the repository root, enter `backend/`. The committed React assets are included in the JAR.
 
 ```powershell
-.\mvnw.cmd clean package
-java -ea -jar target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo
+cd backend
+.\mvnw.cmd -B clean verify
+java -ea -jar target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo --server.address=127.0.0.1
 ```
 
-Or directly via Maven:
+Alternatively, from `backend/`, launch directly via Maven.
 
 ```powershell
-.\mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=demo
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=demo" "-Dspring-boot.run.arguments=--server.address=127.0.0.1"
 ```
 
 *(Note: `spring-boot-maven-plugin` in `pom.xml` already sets `<jvmArguments>-ea</jvmArguments>`.)*
@@ -100,9 +114,10 @@ Or directly via Maven:
 ### Option 3: Frontend Hot-Reload Development Mode
 
 1. Start the backend on port `8080` (`demo` profile).
-2. In another terminal from `C:\dev\smart-parking\frontend\`:
+2. Open another terminal at the repository root.
    ```powershell
-   npm install
+   cd frontend
+   npm ci
    npm run dev
    ```
 3. Open the Vite URL (default `http://localhost:5173`); `vite.config.ts` proxies `/api`, `/ws`, `/media`, and `/classic` to `http://localhost:8080`.
@@ -151,23 +166,31 @@ Every core workflow also has a server-rendered Thymeleaf interface under `/class
 
 ## 6. Vision Lab & Google Colab Workflow (Step-by-Step)
 
-You can run the full video-driven replay pipeline **offline** with the pre-built demo bundle or process new footage in Google Colab:
+You can generate a synthetic replay bundle locally for offline playback or process new footage in Google Colab.
 
 ### Quick Offline Demo (Using `data/results_7f3c2a_demo.zip`)
 
+The synthetic clips and ZIP are generated files. For a fresh checkout, run the following from the repository root with Python 3.12 and FFmpeg available. This uses the canonical fixture and requires no AI models.
+
+```powershell
+py -3.12 -m venv inference\.venv
+.\inference\.venv\Scripts\python.exe -m pip install -r inference\local_api\requirements.txt
+.\inference\.venv\Scripts\python.exe inference\build_demo_bundle.py
+```
+
 1. Sign in as **Admin** (`admin@smartparking.local`) and open **Vision Lab** (`/vision`).
-2. **Step 1 (Footage):** Create job with lot `Saddar` (`lotId=1`) and key `7f3c2a`. Upload clips from `C:\dev\smart-parking\data\clips\synthetic\`:
+2. **Step 1 (Footage):** Create job with lot `Saddar` (`lotId=1`) and key `7f3c2a`. Upload clips from `data/clips/synthetic/` inside the checkout.
    - `entry_01.mp4` (`clipKey: entry_01`, `kind: ENTRY`, `scenarioStart`: e.g. `16:30` PKT)
    - `lot_01.mp4` (`clipKey: lot_01`, `kind: LOT`, `scenarioStart`: `16:31` PKT)
    - `exit_01.mp4` (`clipKey: exit_01`, `kind: EXIT`, `scenarioStart`: `18:30` PKT — produces the **Rs 130** peak tariff stay!)
 3. **Step 2 (Slots):** Select `lot_01`, click 4 corners around `S1-02` and `S1-07`, and save.
 4. **Step 3 (Process in Colab):** Click **Download `job_7f3c2a.zip`** (moves job to `EXPORTED`).
-5. **Step 4 (Import & Play):** Upload `C:\dev\smart-parking\data\results_7f3c2a_demo.zip`, inspect the validation report (`status: READY`, `5` plate reads, `2` fingerprints, `10` occupancy rows), and click **Open in Live Monitor**.
+5. **Step 4 (Import & Play):** Upload `data/results_7f3c2a_demo.zip` from the checkout, inspect the validation report (`status: READY`, `5` plate reads, `2` fingerprints, `10` occupancy rows), and click **Open in Live Monitor**.
 6. In **Live Monitor** (`/monitor/1?runId=...`), observe the synchronized gate/parking H.264 videos, live SVG slot polygon outlines, `What just happened` feed, and click any event to open the **"Why?"** decision explanation drawer.
 
 ### Running Real Inference in Google Colab
 
-1. Open `C:\dev\smart-parking\inference\colab\vision_batch.ipynb` in Google Colab.
+1. Open [`inference/colab/vision_batch.ipynb`](../inference/colab/vision_batch.ipynb) from the checkout in Google Colab.
 2. Select **Runtime → Change runtime type → T4 GPU**.
 3. Run Cell 2 (`%pip install -q rfdetr==1.13.0 paddleocr==3.8.0 ...`). *(Restart runtime if prompted, then continue from Cell 3.)*
 4. Upload `job_<id>.zip` in Cell 3, run Cells 4–6 (verify detections on the quick-check preview frame), run Cell 7 (`run_job`) and Cell 8 (summary / optional `truth.csv`), and download `results_<id>.zip` in Cell 9.
@@ -177,11 +200,14 @@ You can run the full video-driven replay pipeline **offline** with the pre-built
 
 ## 7. Running Tests & Regenerating Concept Index
 
+Start each command block from the repository root.
+
 ### Java Backend Tests + JaCoCo Report (`-ea` Enabled)
 
 ```powershell
-cd C:\dev\smart-parking\backend
+cd backend
 .\mvnw.cmd -B clean verify
+cd ..
 ```
 - Test reports: `backend/target/surefire-reports/`
 - JaCoCo HTML report: `backend/target/site/jacoco/index.html`
@@ -189,24 +215,25 @@ cd C:\dev\smart-parking\backend
 ### Regenerate `docs/JAVA_CONCEPTS.md`
 
 ```powershell
-cd C:\dev\smart-parking\backend
+cd backend
 .\mvnw.cmd -q compile
 java -cp target\classes pk.edu.nust.mcs.parking.tools.ConceptIndexer
+cd ..
 ```
 
 ### Frontend Tests & TypeScript Check
 
 ```powershell
-cd C:\dev\smart-parking\frontend
+cd frontend
+npm ci
 npm test
 npm run build
+cd ..
 ```
 
 ### Python Vision Core Tests
 
-```powershell
-C:\dev\smart-parking\inference\.venv\Scripts\python.exe -m pytest C:\dev\smart-parking\inference\tests\test_vision_core.py -v
-```
+See [Individual Tests and Tools](../README.md#individual-tests-and-tools) for the Python virtual environment, test dependencies and commands.
 
 ---
 
@@ -214,7 +241,8 @@ C:\dev\smart-parking\inference\.venv\Scripts\python.exe -m pytest C:\dev\smart-p
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `mvnw.cmd` fails with `"The system cannot find the path specified"` or breaks on `&` | `%USERPROFILE%` contains `&` (`Tab & Tech`) | Keep repo in `C:\dev\smart-parking`; optionally set `$env:MAVEN_USER_HOME = "C:\dev\.m2"`. |
+| `mvnw.cmd` fails on a path containing `&` | Windows command wrapper encounters a special character in the cache path | Set `MAVEN_USER_HOME` in the current PowerShell session to a writable cache directory whose path avoids `&`. |
+| Vision fixture checksum or generated concept index comparison fails on Windows | Git converted LF to CRLF in an older checkout | Follow [Windows Line Endings](../README.md#windows-line-endings) to diagnose and repair the protected files after checking for local edits. |
 | `assertionsEnabled: false` in `/api/health`; `TC-30` fails outside Maven | JVM started without `-ea` | Add `-ea` to IntelliJ VM options or run `java -ea -jar ...`. |
 | `Web server failed to start. Port 8080 was already in use.` | Another Spring Boot instance is running | Stop the existing Java process or pass `--server.port=8081`. |
 | `Connection refused` on startup (`postgres` profile) | PostgreSQL not running or missing `DB_URL`/`DB_PASSWORD` | Start PostgreSQL service and verify env vars, or switch to `--spring.profiles.active=demo` for H2 mode. |

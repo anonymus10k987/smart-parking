@@ -105,3 +105,21 @@ All 41 required test cases from `IMPLEMENTATION_PLAN.md` §9.2 with their exact 
 | **TC-39** | F4 | Replay canonical fixture on Peak lot (`entry_01` at `16:30` PKT, `exit_01` at `18:30` PKT) | `ScenarioClock` produces `Rs 130` (`13000` paisa) fee despite sub-second clip playback | `VisionImportAndReplayIntegrationTest#importSampleResultsIdempotencyValidationAndFullPeakTariffReplay_TC31_TC32_TC36_TC37_TC39` | Replay session exited `AWAITING_PAYMENT` with `feePaisa == 13000L` | **PASS** |
 | **TC-40** | GUI | Pause, resume, and restart during replay while a pre-existing live session (`LIV999`) exists | Video & ticks stay within `400 ms` drift; restart purges only replay run data (`LIV999` untouched; no duplicate sessions) | `VisionImportAndReplayIntegrationTest#pauseAndRestartReplayClearsOnlyRunRecordsAndPreservesLiveSessions_TC40`; `m6b.test.tsx` (`syncVideoElement` + `LiveMonitorPage` replay test) | Backend `PAUSED` -> `RUNNING` -> `restart` purged only replay payments/sessions while keeping `LIV999`; UI `syncVideoElement` sought only when drift `> 400 ms` | **PASS** |
 | **TC-41** | Security | `DRIVER` (and anonymous) requests `/media/{jobId}/**`; `GUARD`/`ADMIN` requests with HTTP `Range: bytes=0-15` | Anon gets `401`, `DRIVER` gets `403`, `GUARD` gets `200`, `ADMIN` `Range` gets `206 Partial Content` | `M6VisionMediaAndSpaTest#visionWorkflowMediaAuthorizationRangeAndClassicUi_TC41` | Anon `401`, `DRIVER` `403`, `GUARD` `200` (`Accept-Ranges: bytes`), `ADMIN` `206 Partial Content` (`bytes 0-15/36`) | **PASS** |
+
+---
+
+## 4. Independent Windows Checkout Verification
+
+On 8 December 2026, the first Windows run with `core.autocrlf=true` reported 103 tests, 99 passed, 3 failures, 1 error, and 0 skipped. Git had converted LF to CRLF in the checked-out vision fixture files and `docs/JAVA_CONCEPTS.md`. The changed fixture bytes failed SHA-256 validation, and the concept index no longer matched the generated text.
+
+The root `.gitattributes` now enforces LF for those paths. After restoring LF locally, all three manifest-listed SHA-256 checksums matched. The manifest values and validation code were preserved.
+
+| Verification from `backend/` | Run | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| Targeted run of `VisionImportAndReplayIntegrationTest`, `ConceptTagsTest`, and `M6VisionMediaAndSpaTest` | 8 | 0 | 0 | 0 |
+| `.\mvnw.cmd -B clean verify` (30 existing Surefire XML reports) | 103 | 0 | 0 | 0 |
+| `.\mvnw.cmd -B clean verify` (fresh Windows clone, commit `26a0e98`) | 103 | 0 | 0 | 0 |
+
+All three runs reported `BUILD SUCCESS`. The local and fresh-clone JaCoCo XML reports each recorded 4,846/5,713 lines (84.82%) and 1,598/2,501 branches (63.89%). Java integration tests used H2 in PostgreSQL compatibility mode.
+
+The successful fresh clone used a short Windows path with a space in the checkout directory and set repository-local `core.autocrlf=true` before checkout. All six protected files showed `i/lf` and `w/lf`, all three fixture hashes matched, and both `ConceptTagsTest` tests passed. The packaged demo returned HTTP 200 for `/api/health` with assertions enabled and simulated vision, served the React home page and the Thymeleaf login, and shut down cleanly. A first attempt under a deep directory exceeded Windows' path-length limit, so the build was repeated in a shorter checkout.

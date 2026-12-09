@@ -2,7 +2,7 @@
 
 **Status:** Frozen for Milestone M1 (shared by M2/M6b Java backend and M6a Python Colab notebook)  
 **Schema Version:** `1` (`schema_version: 1`)  
-**Canonical Fixture Directory:** [`docs/contracts/sample_results/`](file:///C:/dev/smart-parking/docs/contracts/sample_results/)
+**Canonical Fixture Directory:** [`docs/contracts/sample_results/`](sample_results/)
 
 ---
 
@@ -52,7 +52,7 @@ job_<job_id>.zip
 
 ### 2.3 Canonical `job.json` Example
 
-See [`sample_results/job.json`](file:///C:/dev/smart-parking/docs/contracts/sample_results/job.json):
+See [`sample_results/job.json`](sample_results/job.json):
 
 ```json
 {
@@ -191,15 +191,15 @@ Example lines:
 
 ## 5. Canonical Shared Test Fixture (`sample_results/`)
 
-All M2 (`ResultsArchive`, `PlateVoter`, `VehicleFingerprint`, `VehicleMatcher`), M6a (`pytest` notebook core), and M6b (`VisionImportService`, `ReplayEngine`) contract tests share the exact files under [`docs/contracts/sample_results/`](file:///C:/dev/smart-parking/docs/contracts/sample_results/):
+All M2 (`ResultsArchive`, `PlateVoter`, `VehicleFingerprint`, `VehicleMatcher`), M6a (`pytest` notebook core), and M6b (`VisionImportService`, `ReplayEngine`) contract tests share the exact files under [`docs/contracts/sample_results/`](sample_results/):
 
 | File | Purpose in Fixture | Expected Outcome in Tests |
 |---|---|---|
-| [`job.json`](file:///C:/dev/smart-parking/docs/contracts/sample_results/job.json) | Defines job `7f3c2a` (`entry_01`, `lot_01` with `S1-02` & `S1-07`, `exit_01`) | Parsed cleanly by both Python `vision_core.py` and Java `JobPackager` tests. |
-| [`plate_reads.jsonl`](file:///C:/dev/smart-parking/docs/contracts/sample_results/plate_reads.jsonl) | 5 reads: `entry_01` has `ABC-123` (`0.93`), `ABC-123` (`0.89`), `A8C-123` (`0.61`); `exit_01` has `ABC-123` (`0.94`), `ABC-123` (`0.90`) | `PlateVoter` elects `ABC123` (entry avg `0.91 >= 0.80`, exit avg `0.92 >= 0.80`). |
-| [`fingerprints.jsonl`](file:///C:/dev/smart-parking/docs/contracts/sample_results/fingerprints.jsonl) | 2 unit-normalized 512-dim embeddings (`entry_01`, `exit_01`) | `VehicleFingerprint` RI holds (`dim == 512`, `norm ≈ 1.0`). |
-| [`occupancy.jsonl`](file:///C:/dev/smart-parking/docs/contracts/sample_results/occupancy.jsonl) | 10 rows (`t_ms` 0..4000 for `S1-02` & `S1-07`): `S1-07` becomes `occupied: true` at `2000, 3000, 4000` (`coverage: 0.84, 0.86, 0.88`) with matching 512-dim embeddings (`cos > 0.95` vs `entry_01`) | `OccupancyDebouncer` confirms `S1-07` `OCCUPIED` on the 3rd consecutive frame (`t_ms: 4000`); `VehicleMatcher` matches `entry_01` cleanly. |
-| [`manifest.json`](file:///C:/dev/smart-parking/docs/contracts/sample_results/manifest.json) | `schema_version: 1`, `job_id: "7f3c2a"`, exact `counts` (`5, 2, 10`), exact lowercase SHA-256 hashes | Zipping `manifest.json` + the 3 `.jsonl` files passes `VisionImportService` checksum & schema validation (`TC-31`, `TC-32`). |
+| [`job.json`](sample_results/job.json) | Defines job `7f3c2a` (`entry_01`, `lot_01` with `S1-02` & `S1-07`, `exit_01`) | Parsed cleanly by both Python `vision_core.py` and Java `JobPackager` tests. |
+| [`plate_reads.jsonl`](sample_results/plate_reads.jsonl) | 5 reads: `entry_01` has `ABC-123` (`0.93`), `ABC-123` (`0.89`), `A8C-123` (`0.61`); `exit_01` has `ABC-123` (`0.94`), `ABC-123` (`0.90`) | `PlateVoter` elects `ABC123` (entry avg `0.91 >= 0.80`, exit avg `0.92 >= 0.80`). |
+| [`fingerprints.jsonl`](sample_results/fingerprints.jsonl) | 2 unit-normalized 512-dim embeddings (`entry_01`, `exit_01`) | `VehicleFingerprint` RI holds (`dim == 512`, `norm ≈ 1.0`). |
+| [`occupancy.jsonl`](sample_results/occupancy.jsonl) | 10 rows (`t_ms` 0..4000 for `S1-02` & `S1-07`): `S1-07` becomes `occupied: true` at `2000, 3000, 4000` (`coverage: 0.84, 0.86, 0.88`) with matching 512-dim embeddings (`cos > 0.95` vs `entry_01`) | `OccupancyDebouncer` confirms `S1-07` `OCCUPIED` on the 3rd consecutive frame (`t_ms: 4000`); `VehicleMatcher` matches `entry_01` cleanly. |
+| [`manifest.json`](sample_results/manifest.json) | `schema_version: 1`, `job_id: "7f3c2a"`, exact `counts` (`5, 2, 10`), exact lowercase SHA-256 hashes | Zipping `manifest.json` + the 3 `.jsonl` files passes `VisionImportService` checksum & schema validation (`TC-31`, `TC-32`). |
 
 ### Fixture SHA-256 Verification Reference
 

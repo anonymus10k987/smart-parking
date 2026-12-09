@@ -15,14 +15,14 @@
 6. [Database Schema, Profiles & Seeded Data](#6-database-schema-profiles--seeded-data)
 7. [API, WebSocket & Dual-UI Reference](#7-api-websocket--dual-ui-reference)
 8. [Software Construction (SC) Practices & Assertions (`-ea`)](#8-software-construction-sc-practices--assertions--ea)
-9. [Build, Run, Test & Windows/Agent Gotchas](#9-build-run-test--windowsagent-gotchas)
+9. [Build, Run & Test](#9-build-run--test) · [Instructor Quick Start](#instructor-quick-start-windows-powershell)
 10. [Documentation Index](#10-documentation-index)
 
 ---
 
 ## 1. System Overview & Core Philosophy
 
-The system models a unified **Smart City Multi-Lot Parking & Management Platform** served as a single Spring Boot 3.4 executable JAR (`http://localhost:8080`) that hosts:
+The system models a unified **Smart City Multi-Lot Parking & Management Platform** served as a single Spring Boot 4.1.3 executable JAR (`http://localhost:8080`) that hosts:
 1. **Pure Java Domain & Spring Boot REST + STOMP WebSocket API** (`/api/**`, `/ws/**`, `/media/**`).
 2. **React 19 + TypeScript SPA** (`frontend/`, compiled into `backend/src/main/resources/static/`).
 3. **Pure-Java Thymeleaf SSR Mirror UI** (`/classic/**`, sharing the exact same `application.*` services and Spring Security session).
@@ -38,12 +38,12 @@ The system models a unified **Smart City Multi-Lot Parking & Management Platform
 ## 2. Repository Layout
 
 ```text
-C:\dev\smart-parking\
+smart-parking/
 ├── build-all.ps1                         # Unified build: Vite build -> copy static -> mvnw clean verify
 ├── README.md                             # This file
-├── backend/                              # Spring Boot 3.4 + Java 21 Maven project
+├── backend/                              # Spring Boot 4.1.3 + Java 21 Maven project
 │   ├── pom.xml                           # Enforces -ea in surefire & spring-boot:run, JaCoCo verification
-│   ├── mvnw.cmd                          # Maven wrapper (see Windows '&' user-home note in §9)
+│   ├── mvnw.cmd                          # Maven Wrapper for Windows
 │   └── src/
 │       ├── main/java/pk/edu/nust/mcs/parking/
 │       │   ├── SmartParkingApplication.java  # Logs whether JVM -ea assertions are active
@@ -71,7 +71,7 @@ C:\dev\smart-parking\
 │   ├── evaluate_accuracy.py              # Re-ID threshold sweep & OCR calibration benchmark runner
 │   ├── build_demo_bundle.py              # Builds deterministic offline data/results_7f3c2a_demo.zip
 │   └── tests/test_vision_core.py         # 11 pytest unit tests
-├── data/
+├── data/                                 # Local datasets, models and generated output (not tracked)
 │   ├── clips/synthetic/                  # 3-clip offline scenario (entry_01, lot_01, exit_01 + truth.csv)
 │   ├── clips/public/agh/                 # Real Polish CCTV clips (agh_src1, agh_src4 + truth.csv + attribution)
 │   ├── models/reid.onnx                  # OpenVINO vehicle-reid-0001 ONNX model weights
@@ -253,42 +253,84 @@ All **30 / 30** SC syllabus concepts are explicitly annotated inline in Java com
 
 ---
 
-## 9. Build, Run, Test & Windows/Agent Gotchas
+## 9. Build, Run & Test
 
-### Build & Verify Everything
+### Prerequisites
+
+| Tool | When needed |
+|---|---|
+| Git and JDK 21 | Clone, verify and run the application. The checked-in Maven Wrapper downloads Maven 3.10.2 on first use. |
+| Node.js and npm | Rebuild or test the frontend. The locked Vite and Vitest versions support Node.js 22.12+ on the 22.x line or Node.js 24.x. |
+| Python 3.12 and FFmpeg on PATH | Optional local vision tests and synthetic replay bundle generation. See the [Colab notebook](inference/colab/vision_batch.ipynb) for real inference on new footage. |
+| PostgreSQL | Optional. Use it with the `postgres` profile. The `demo` profile uses H2. |
+
+### Instructor Quick Start (Windows PowerShell)
+
+Open PowerShell in the parent directory where you want the checkout. The repository can live on any drive. On Windows, choose a short parent path if Git reports `Filename too long` for Java source files.
 
 ```powershell
-# Unified full build (React TypeScript check + Vite bundle -> static/ -> Maven clean verify with -ea & JaCoCo)
-cd C:\dev\smart-parking
+git clone https://github.com/anonymus10k987/smart-parking.git
+cd smart-parking
+```
+
+From the repository root, enter `backend` and build using the committed React assets. After Maven reports `BUILD SUCCESS`, launch the JAR from the same `backend` directory.
+
+```powershell
+cd backend
+.\mvnw.cmd -B clean verify
+java -ea -jar target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo --server.address=127.0.0.1
+```
+
+Open [the React interface](http://localhost:8080) or [the Thymeleaf interface](http://localhost:8080/classic). In a second terminal, from any directory, check [the health endpoint](http://localhost:8080/api/health).
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/health | ConvertTo-Json -Compress
+```
+
+Expect `status` to be `UP`, `assertionsEnabled` to be `true`, `visionMode` to be `simulated`, and `activeProfiles` to contain `demo`. The demo needs no external PostgreSQL server, Supabase credentials, npm install, or AI model downloads. It uses an in-memory H2 database in PostgreSQL compatibility mode, so runtime database changes are lost when the application stops. The simulated vision adapters exercise the workflows with simulated outputs. The [user manual](docs/USER_MANUAL.md#6-vision-lab--google-colab-workflow-step-by-step) explains how to generate the optional offline replay bundle and how to run real inference in Colab.
+
+### Rebuild the Frontend and Backend
+
+From the repository root, install the frontend dependencies from the committed lockfile, then return to the root for the unified build.
+
+```powershell
+cd frontend
+npm ci
+cd ..
 .\build-all.ps1
 ```
 
-### Run Backend Only (Demo H2 Profile — Zero DB Install)
+The script builds React, replaces the backend's static asset bundle, and runs Maven `clean verify` with assertions and JaCoCo.
+
+### Individual Tests and Tools
+
+Start each block from the repository root. The frontend commands assume you have run `npm ci` in `frontend`.
 
 ```powershell
-cd C:\dev\smart-parking\backend
-.\mvnw.cmd -B clean verify
-java -ea -jar target\smart-parking-0.0.1-SNAPSHOT.jar --spring.profiles.active=demo --server.port=8080
-```
-
-Verify health: `curl http://localhost:8080/api/health` -> `{"status":"UP","assertionsEnabled":true,"visionMode":"simulated","activeProfiles":["demo"]}`.
-
-### Individual Test & Tooling Commands
-
-```powershell
-# Frontend (Vitest + TypeScript check + production build)
-cd C:\dev\smart-parking\frontend
+cd frontend
 npm test
 npm run build
+cd ..
+```
 
-# Python Vision Core (pytest)
-C:\dev\smart-parking\inference\.venv\Scripts\python.exe -m pytest C:\dev\smart-parking\inference\tests\test_vision_core.py -v
+For local vision tests, use Python 3.12 and make both `ffmpeg` and `ffprobe` available on PATH.
 
-# Regenerate docs/JAVA_CONCEPTS.md after editing any // SC:<TAG> annotation
-cd C:\dev\smart-parking\backend
+```powershell
+py -3.12 -m venv inference\.venv
+.\inference\.venv\Scripts\python.exe -m pip install -r inference\local_api\requirements.txt pytest nbformat onnxruntime rapidocr-onnxruntime
+.\inference\.venv\Scripts\python.exe -m pytest inference\tests\test_vision_core.py -v
+```
+
+Regenerate `docs/JAVA_CONCEPTS.md` after editing an `SC:<TAG>` annotation.
+
+```powershell
+cd backend
 .\mvnw.cmd -q compile
 java -cp target\classes pk.edu.nust.mcs.parking.tools.ConceptIndexer
+cd ..
 ```
+
+From the repository root, Surefire reports are in `backend/target/surefire-reports/` and the JaCoCo report is at `backend/target/site/jacoco/index.html`.
 
 ### Latest Verified Baseline (`f8c76ef`)
 - **Backend (`mvnw.cmd -B clean verify`):** `103` tests run, `0` failures, `0` errors, `0` skipped (`BUILD SUCCESS`).
@@ -296,8 +338,41 @@ java -cp target\classes pk.edu.nust.mcs.parking.tools.ConceptIndexer
 - **Frontend (`npm test`):** `5` files, `20 passed (20)`.
 - **Inference (`pytest`):** `11 passed` (`1` Starlette `httpx` deprecation warning in `TestClient`).
 
-### Gotchas for Coding Agents on This Repo
-1. **Windows `&` in `%USERPROFILE%`:** Keep this repository under `C:\dev\smart-parking` (a path with no spaces or `&`). If Maven wrapper scripts still trip over `&` in `%USERPROFILE%`, run `$env:MAVEN_USER_HOME = "C:\dev\.m2"` first.
+### Windows Line Endings
+
+Git can convert LF to CRLF on checkout when `core.autocrlf=true`. That changes the bytes behind the vision fixture SHA-256 hashes and can make the generated concept index fail its exact-text comparison. The root `.gitattributes` keeps these paths in LF in fresh clones.
+
+From the repository root, diagnose an older checkout:
+
+```powershell
+git ls-files --eol docs/contracts/sample_results docs/JAVA_CONCEPTS.md
+```
+
+Each protected file should show `i/lf` for the index, `w/lf` for the working copy, and `attr/text eol=lf`. If the working copy shows `w/crlf` or `w/mixed`, first update to a revision with the root `.gitattributes`. Review the staged and unstaged diffs for these paths before repairing them.
+
+```powershell
+git diff --cached -- docs/contracts/sample_results docs/JAVA_CONCEPTS.md
+git diff -- docs/contracts/sample_results docs/JAVA_CONCEPTS.md
+```
+
+If the listed files contain only unwanted CRLF conversion, run this from the repository root. It replaces CRLF in the protected working-copy files and does not write to Git's index. Leave out any files you are actively editing.
+
+```powershell
+$paths = git ls-files -- docs/contracts/sample_results docs/JAVA_CONCEPTS.md
+$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+foreach ($path in $paths) {
+    $file = (Resolve-Path -LiteralPath $path).Path
+    $text = $utf8.GetString([System.IO.File]::ReadAllBytes($file))
+    $lfText = $text.Replace("`r`n", "`n")
+    if ($text -cne $lfText) {
+        [System.IO.File]::WriteAllBytes($file, $utf8.GetBytes($lfText))
+    }
+}
+git ls-files --eol docs/contracts/sample_results docs/JAVA_CONCEPTS.md
+```
+
+### Other Build and Runtime Notes
+1. **Maven Wrapper cache path:** If a Windows command wrapper reports an error involving `&` in your user-profile path, set `MAVEN_USER_HOME` in the current PowerShell session to a writable cache directory whose path avoids that character.
 2. **Vite Dev Server Proxy:** When running `npm run dev` on port `5173`, `frontend/vite.config.ts` proxies `/api`, `/ws`, `/media`, and `/classic` to `http://localhost:8080`.
 3. **Browser `<video>` Codec Requirement:** HTML5 video in Live Monitor requires **H.264 (`yuv420p`)** MP4s; Colab's `to_browser_mp4` handles transcoding automatically when packaging `results_<id>.zip`.
 4. **Rebuilding Static Assets:** Editing files inside `frontend/` does **not** automatically update the bundled JAR until you run `.\build-all.ps1` (which copies `frontend/dist/*` into `backend/src/main/resources/static/`).

@@ -1,0 +1,148 @@
+# Local full-stack Smart City Parking (Cloud Edition)
+# Zero ZooKeeper: Apache Kafka 3.9.0 runs in single-node KRaft mode.
+# Usage:
+#   docker compose -f deploy/docker-compose.yml up --build
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: sp-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-parking}
+      POSTGRES_USER: ${POSTGRES_USER:-parking}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-parking_local_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-parking} -d ${POSTGRES_DB:-parking}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: sp-kafka-kraft
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    ports:
+      - "29092:29092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+      start_period: 25s
+    restart: unless-stopped
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: sp-kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: smart-parking-kraft
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      DYNAMIC_CONFIG_ENABLED: "true"
+    ports:
+      - "8085:8080"
+    restart: unless-stopped
+
+  vision-api:
+    build:
+      context: ../inference
+      dockerfile: Dockerfile.api
+    container_name: sp-vision-api
+    environment:
+      LOCAL_API_BACKEND: rapidocr
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  smart-parking-backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    container_name: sp-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      vision-api:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: cloud
+      JAVA_TOOL_OPTIONS: "-ea -XX:MaxRAMPercentage=65.0 -XX:+UseSerialGC -Djava.security.egd=file:/dev/./urandom"
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-parking}
+      DB_USER: ${POSTGRES_USER:-parking}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-parking_local_dev}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PARKING_KAFKA_ENABLED: "true"
+      PARKING_VISION_MODE: http
+      PARKING_VISION_HTTP_URL: http://vision-api:8000
+      AWS_REGION: ${AWS_REGION:-ap-southeast-2}
+      PARKING_AWS_S3_ENABLED: ${PARKING_AWS_S3_ENABLED:-false}
+      PARKING_AWS_SQS_ENABLED: ${PARKING_AWS_SQS_ENABLED:-false}
+      PARKING_AWS_SNS_ENABLED: ${PARKING_AWS_SNS_ENABLED:-false}
+      PARKING_AWS_DYNAMODB_ENABLED: ${PARKING_AWS_DYNAMODB_ENABLED:-false}
+    ports:
+      - "8080:8080"
+    volumes:
+      - backend_media:/app/media
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 45s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: sp-frontend
+    depends_on:
+      smart-parking-backend:
+        condition: service_healthy
+    ports:
+      - "8081:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ || exit 1"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  kafka_data:
+  backend_media:

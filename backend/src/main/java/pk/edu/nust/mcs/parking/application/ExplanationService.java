@@ -2,6 +2,8 @@ package pk.edu.nust.mcs.parking.application;
 
 import java.time.Instant;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import pk.edu.nust.mcs.parking.domain.error.ResourceNotFoundException;
@@ -17,10 +19,16 @@ public class ExplanationService {
 
     private final DecisionEventRepository events;
     private final ObjectMapper objectMapper;
+    private ApplicationEventPublisher applicationEventPublisher;
 
     public ExplanationService(DecisionEventRepository events, ObjectMapper objectMapper) {
         this.events = events;
         this.objectMapper = objectMapper;
+    }
+
+    @Autowired(required = false)
+    void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
+        this.applicationEventPublisher = applicationEventPublisher;
     }
 
     public record RawReadView(
@@ -105,7 +113,7 @@ public class ExplanationService {
         } catch (RuntimeException ex) {
             throw new IllegalStateException("Failed to serialize decision event details", ex);
         }
-        return events.save(new DecisionEventEntity(
+        DecisionEventEntity saved = events.save(new DecisionEventEntity(
                 lotId,
                 sessionId,
                 eventType,
@@ -114,6 +122,10 @@ public class ExplanationService {
                 json,
                 occurredAt
         ));
+        if (applicationEventPublisher != null) {
+            applicationEventPublisher.publishEvent(saved);
+        }
+        return saved;
     }
 
     @Transactional(readOnly = true)

@@ -1,0 +1,768 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Smart City Parking Cloud Edition (AWS Free-Plan architecture, ap-southeast-2):
+  VPC (no NAT GW) + S3/DynamoDB Gateway Endpoints, S3, SQS+DLQ, SNS, DynamoDB (5/5 RCU/WCU),
+  RDS PostgreSQL 17.9 (db.t4g.micro, 20GB gp2), EC2 m7i-flex.large (Docker + k3s), SSM, CloudWatch.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: smart-parking-cloud
+    AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
+    Description: Prefix label used for resource tagging and naming.
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues:
+      - m7i-flex.large
+      - c7i-flex.large
+      - t3.micro
+      - t3.small
+    Description: Free-Plan eligible EC2 instance type running Docker + k3s + Kafka KRaft.
+  AmiId:
+    Type: String
+    Default: ami-0edd0480cb423ddb7
+    Description: Amazon Linux 2023 x86_64 AMI verified in ap-southeast-2.
+  DBName:
+    Type: String
+    Default: parking
+    AllowedPattern: "^[a-z][a-z0-9_]{1,30}$"
+  DBUsername:
+    Type: String
+    Default: parking
+    AllowedPattern: "^[a-z][a-z0-9_]{1,30}$"
+  DBPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    MaxLength: 64
+    AllowedPattern: "^[A-Za-z0-9!#$%&*+=?._-]{12,64}$"
+    Description: RDS PostgreSQL master password (passed at deploy time; never committed).
+  AllowedSshCidr:
+    Type: String
+    Default: 127.0.0.1/32
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+    Description: Locked CIDR for optional SSH access (prefer AWS SSM Session Manager).
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 KeyPair name (leave empty to use SSM Session Manager only).
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
+
+Resources:
+  # =========================================================================
+  # VPC, Subnets, IGW & Free Gateway Endpoints (NO NAT Gateway)
+  # =========================================================================
+  ParkingVpc:
+    Type: AWS::EC2::VPC
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Isolated network for Smart Parking Cloud Edition with zero NAT Gateway spend.
+        must: Keep all Regional resources inside ap-southeast-2.
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-vpc"
+        - Key: Project
+          Value: !Ref EnvironmentName
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-igw"
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref ParkingVpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ParkingVpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-public-a"
+
+  IsolatedSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ParkingVpc
+      CidrBlock: 10.20.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-isolated-a"
+
+  IsolatedSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ParkingVpc
+      CidrBlock: 10.20.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-isolated-b"
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ParkingVpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-public-rt"
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  IsolatedRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ParkingVpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-isolated-rt"
+
+  IsolatedSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref IsolatedSubnetA
+      RouteTableId: !Ref IsolatedRouteTable
+
+  IsolatedSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref IsolatedSubnetB
+      RouteTableId: !Ref IsolatedRouteTable
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Free ($0) VPC Gateway Endpoint keeping S3 media/job traffic on the AWS backbone.
+    Properties:
+      VpcId: !Ref ParkingVpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PublicRouteTable
+        - !Ref IsolatedRouteTable
+
+  DynamoDbGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Free ($0) VPC Gateway Endpoint for decision telemetry writes to DynamoDB.
+    Properties:
+      VpcId: !Ref ParkingVpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PublicRouteTable
+        - !Ref IsolatedRouteTable
+
+  # =========================================================================
+  # Security Groups (Strict Least-Privilege)
+  # =========================================================================
+  Ec2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP/HTTPS to Traefik ingress on EC2; SSH locked to AllowedSshCidr.
+      VpcId: !Ref ParkingVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP ingress via Traefik
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS ingress via Traefik
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedSshCidr
+          Description: Restricted SSH (prefer SSM Session Manager)
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Outbound HTTPS/SSM/container pulls
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-ec2-sg"
+
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        must: Port 5432 MUST only be reachable from Ec2SecurityGroup; never public.
+    Properties:
+      GroupDescription: PostgreSQL 17.9 accessible exclusively from EC2 k3s host.
+      VpcId: !Ref ParkingVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref Ec2SecurityGroup
+          Description: PostgreSQL from Smart Parking EC2 host
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-rds-sg"
+
+  # =========================================================================
+  # SQS Queues (Jobs + DLQ + Results) & SNS Topic
+  # =========================================================================
+  VisionJobsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-vision-jobs-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  VisionJobsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-vision-jobs"
+      VisibilityTimeout: 900
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt VisionJobsDlq.Arn
+        maxReceiveCount: 3
+
+  VisionJobsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref VisionJobsQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowS3MediaBucketNotify
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt VisionJobsQueue.Arn
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-media-${AWS::AccountId}"
+
+  VisionResultsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-vision-results"
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 604800
+      SqsManagedSseEnabled: true
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Receives HIGH-severity parking alerts and CloudWatch EC2 CPU alarms without CMK fee.
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alerts"
+
+  # =========================================================================
+  # S3 Buckets (Private, PublicAccessBlock, SSE, TLS-only, 7-day temp expiry)
+  # =========================================================================
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: VisionJobsQueuePolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Stores job_*.zip uploads, results_*.zip outputs, clips, and plate crops.
+        must: Remain private with TLS enforced and ObjectCreated jobs/*.zip routed to SQS.
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-media-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireTempAndJobsAfter7Days
+            Status: Enabled
+            Prefix: tmp/
+            ExpirationInDays: 7
+          - Id: ExpireJobZipsAfter7Days
+            Status: Enabled
+            Prefix: jobs/
+            ExpirationInDays: 7
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt VisionJobsQueue.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: jobs/
+                  - Name: suffix
+                    Value: .zip
+
+  MediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt MediaBucket.Arn
+              - !Sub "${MediaBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-spa-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt FrontendBucket.Arn
+              - !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # =========================================================================
+  # DynamoDB Always-Free Table (5 RCU / 5 WCU provisioned)
+  # =========================================================================
+  DecisionEventsTable:
+    Type: AWS::DynamoDB::Table
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Polyglot decision telemetry store sized strictly within DynamoDB Always Free (5 RCU/5 WCU).
+    Properties:
+      TableName: smart-parking-decision-events
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: lotId
+          AttributeType: S
+        - AttributeName: eventTsId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: lotId
+          KeyType: HASH
+        - AttributeName: eventTsId
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttlEpoch
+        Enabled: true
+
+  # =========================================================================
+  # RDS PostgreSQL 17.9 (db.t4g.micro, 20 GB gp2, Single-AZ, non-public)
+  # =========================================================================
+  ParkingDbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Isolated two-AZ subnet group for Smart Parking RDS.
+      SubnetIds:
+        - !Ref IsolatedSubnetA
+        - !Ref IsolatedSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db-subnets"
+
+  ParkingDatabase:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Free-Plan eligible managed PostgreSQL 17.9 database (gp2 20GB Single-AZ).
+        must: Never use gp3 or Multi-AZ on Free Plan; keep PubliclyAccessible false.
+    Properties:
+      DBInstanceIdentifier: !Sub "${AWS::StackName}-pg"
+      DBName: !Ref DBName
+      Engine: postgres
+      EngineVersion: "17.9"
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: "20"
+      StorageType: gp2
+      StorageEncrypted: true
+      MultiAZ: false
+      PubliclyAccessible: false
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      DBSubnetGroupName: !Ref ParkingDbSubnetGroup
+      VPCSecurityGroups:
+        - !Ref RdsSecurityGroup
+      BackupRetentionPeriod: 0
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-pg"
+        - Key: Project
+          Value: !Ref EnvironmentName
+
+  # =========================================================================
+  # CloudWatch Log Group (7-day retention) & CPU Alarm
+  # =========================================================================
+  AppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/smart-parking/${AWS::StackName}"
+      RetentionInDays: 7
+
+  # =========================================================================
+  # IAM Instance Profile (Least-Privilege, NO static access keys)
+  # =========================================================================
+  Ec2Role:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Supplies temporary STS credentials to EC2 apps via IMDSv2 with zero hardcoded keys.
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-ec2-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: SmartParkingAppAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: MediaBucketAccess
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt MediaBucket.Arn
+                  - !Sub "${MediaBucket.Arn}/*"
+              - Sid: SqsAccess
+                Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource:
+                  - !GetAtt VisionJobsQueue.Arn
+                  - !GetAtt VisionResultsQueue.Arn
+              - Sid: SnsPublishAlerts
+                Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref AlertsTopic
+              - Sid: DynamoDecisionEvents
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:BatchWriteItem
+                Resource: !GetAtt DecisionEventsTable.Arn
+              - Sid: SsmParameterRead
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/smart-parking/*"
+              - Sid: CloudWatchLogsWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !GetAtt AppLogGroup.Arn
+                  - !Sub "${AppLogGroup.Arn}:*"
+
+  Ec2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${AWS::StackName}-ec2-profile"
+      Roles:
+        - !Ref Ec2Role
+
+  # =========================================================================
+  # EC2 m7i-flex.large Host (Docker + k3s + kubectl, 30 GB gp2)
+  # =========================================================================
+  AppHost:
+    Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Single Free-Plan compute host running Docker, k3s Kubernetes, Kafka KRaft, backend, vision-api, frontend.
+        must: Enforce IMDSv2 and use IAM Instance Profile instead of static keys.
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref Ec2InstanceProfile
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref Ec2SecurityGroup
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref "AWS::NoValue"]
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp2
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-k3s-host"
+        - Key: Project
+          Value: !Ref EnvironmentName
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/smart-parking-bootstrap.log | logger -t sp-bootstrap) 2>&1
+
+          dnf -y update
+          dnf -y install docker git jq curl-minimal
+
+          systemctl enable --now docker
+          usermod -aG docker ec2-user || true
+
+          # Install Docker Compose v2 plugin
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL "https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64" \
+            -o /usr/local/lib/docker/cli-plugins/docker-compose
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+          # Install lightweight k3s Kubernetes (includes Traefik ingress + kubectl + local-path PVC)
+          curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --write-kubeconfig-mode 644" sh -
+          ln -sf /usr/local/bin/k3s /usr/local/bin/kubectl
+
+          mkdir -p /opt/smart-parking
+          cat <<'EOF' > /opt/smart-parking/README
+          Smart City Parking Cloud Edition - k3s / Docker Host
+          Stack: ${AWS::StackName}
+          Region: ${AWS::Region}
+
+          Check k3s node & system pods:
+            kubectl get nodes
+            kubectl get pods -A
+
+          Load non-secret AWS config from SSM Parameter Store:
+            aws ssm get-parameters-by-path --path /smart-parking --region ${AWS::Region}
+
+          Deploy Kubernetes manifests (from repo deploy/k8s/):
+            kubectl apply -f deploy/k8s/00-namespace.yaml
+            kubectl apply -f deploy/k8s/
+          EOF
+
+          cat <<'EOF' > /opt/smart-parking/bootstrap-status.txt
+          DOCKER_READY=true
+          K3S_READY=true
+          REGION=${AWS::Region}
+          STACK=${AWS::StackName}
+          EOF
+
+  Ec2CpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-ec2-cpu-high"
+      AlarmDescription: Triggers when EC2 k3s host CPU exceeds 80% for 10 minutes.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref AppHost
+      AlarmActions:
+        - !Ref AlertsTopic
+      TreatMissingData: notBreaching
+
+  # =========================================================================
+  # SSM Parameter Store (Standard Tier - $0)
+  # =========================================================================
+  ParamDbHost:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/db-host
+      Type: String
+      Value: !GetAtt ParkingDatabase.Endpoint.Address
+      Description: RDS PostgreSQL 17.9 endpoint address
+
+  ParamDbName:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/db-name
+      Type: String
+      Value: !Ref DBName
+
+  ParamDbUser:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/db-user
+      Type: String
+      Value: !Ref DBUsername
+
+  ParamMediaBucket:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/media-bucket
+      Type: String
+      Value: !Ref MediaBucket
+
+  ParamFrontendBucket:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/frontend-bucket
+      Type: String
+      Value: !Ref FrontendBucket
+
+  ParamSqsJobsUrl:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/sqs-jobs-url
+      Type: String
+      Value: !Ref VisionJobsQueue
+
+  ParamSqsResultsUrl:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/sqs-results-url
+      Type: String
+      Value: !Ref VisionResultsQueue
+
+  ParamSnsAlertsArn:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/sns-alerts-arn
+      Type: String
+      Value: !Ref AlertsTopic
+
+  ParamDynamoTable:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/dynamodb-decision-table
+      Type: String
+      Value: !Ref DecisionEventsTable
+
+  ParamRegion:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /smart-parking/region
+      Type: String
+      Value: !Ref AWS::Region
+
+Outputs:
+  VpcId:
+    Value: !Ref ParkingVpc
+  S3GatewayEndpointId:
+    Value: !Ref S3GatewayEndpoint
+  DynamoDbGatewayEndpointId:
+    Value: !Ref DynamoDbGatewayEndpoint
+  MediaBucketName:
+    Value: !Ref MediaBucket
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+  VisionJobsQueueUrl:
+    Value: !Ref VisionJobsQueue
+  VisionJobsDlqUrl:
+    Value: !Ref VisionJobsDlq
+  VisionResultsQueueUrl:
+    Value: !Ref VisionResultsQueue
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic
+  DecisionEventsTableName:
+    Value: !Ref DecisionEventsTable
+  RdsEndpoint:
+    Value: !GetAtt ParkingDatabase.Endpoint.Address
+  RdsIdentifier:
+    Value: !Ref ParkingDatabase
+  Ec2InstanceId:
+    Value: !Ref AppHost
+  Ec2PublicIp:
+    Value: !GetAtt AppHost.PublicIp
+  CloudWatchLogGroup:
+    Value: !Ref AppLogGroup
+  CloudWatchCpuAlarm:
+    Value: !Ref Ec2CpuAlarm

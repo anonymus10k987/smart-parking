@@ -1,0 +1,32 @@
+# AWS Lambda Python 3.12 container image replacing Google Colab batch worker
+# Build context: smart-parking-cloud/inference
+FROM public.ecr.aws/lambda/python:3.12 AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    HOME=/tmp \
+    REID_MODEL_PATH=/opt/models/reid.onnx
+
+# Install tar/xz and static ffmpeg so vision_core.to_browser_mp4 can transcode H.264 MP4s
+RUN dnf -y install tar xz && \
+    curl -fsSL https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -o /tmp/ffmpeg.tar.xz && \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /tmp && \
+    cp /tmp/ffmpeg-*-amd64-static/ffmpeg /usr/local/bin/ffmpeg && \
+    chmod 0755 /usr/local/bin/ffmpeg && \
+    rm -rf /tmp/ffmpeg* && \
+    dnf clean all && \
+    mkdir -p /opt/models
+
+RUN pip install --no-cache-dir \
+        "boto3>=1.35.0,<2.0" \
+        "numpy>=1.26.0,<2.3" \
+        "opencv-python-headless>=4.10.0,<5.0" \
+        "onnxruntime>=1.19.0,<2.0" \
+        "rapidocr-onnxruntime>=1.4.0,<2.0"
+
+COPY colab/vision_core.py ${LAMBDA_TASK_ROOT}/vision_core.py
+COPY lambda_handler.py ${LAMBDA_TASK_ROOT}/lambda_handler.py
+
+CMD ["lambda_handler.handler"]

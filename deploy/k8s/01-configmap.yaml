@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smart-parking-config
+  namespace: smart-parking
+  labels:
+    app.kubernetes.io/part-of: smart-parking-cloud
+data:
+  SPRING_PROFILES_ACTIVE: "cloud"
+  AWS_REGION: "ap-southeast-2"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka-kraft:9092"
+  PARKING_KAFKA_ENABLED: "true"
+  PARKING_VISION_MODE: "http"
+  PARKING_VISION_HTTP_URL: "http://vision-api:8000"
+  LOCAL_API_BACKEND: "rapidocr"
+  PARKING_AWS_S3_ENABLED: "true"
+  PARKING_AWS_SQS_ENABLED: "true"
+  PARKING_AWS_SNS_ENABLED: "true"
+  PARKING_AWS_DYNAMODB_ENABLED: "true"
+  # Replace placeholders from SSM Parameter Store (/smart-parking/*) on EC2
+  DYNAMODB_DECISION_TABLE: "smart-parking-decision-events"
+  MEDIA_BUCKET: "REPLACE_FROM_SSM_MEDIA_BUCKET"
+  SQS_JOBS_URL: "REPLACE_FROM_SSM_SQS_JOBS_URL"
+  SQS_RESULTS_URL: "REPLACE_FROM_SSM_SQS_RESULTS_URL"
+  SNS_ALERTS_TOPIC_ARN: "REPLACE_FROM_SSM_SNS_ALERTS_ARN"
